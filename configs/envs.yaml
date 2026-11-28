@@ -1,0 +1,3 @@
+# Relative paths resolve from the project root. VTON_STAGE1_PYTHON overrides this.
+stage1: .venvs/stage1/bin/python
+

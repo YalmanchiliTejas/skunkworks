@@ -1,0 +1,6 @@
+refinement:
+  # Coordinate search radii in MHR identity coefficient units.
+  steps: [0.5, 0.25]
+  # Penalty on mean squared displacement from SAM's identity estimate.
+  l2_weight: 0.01
+
