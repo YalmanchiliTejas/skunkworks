@@ -2,8 +2,7 @@ prepared_dataset
 
 # Local environments, model checkouts, weights, and generated runs
 /.venvs/
-/third_party/sam-3d-body/
-/third_party/MHR/
+
 /checkpoints/
 /runs/
 __pycache__/
