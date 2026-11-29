@@ -1,0 +1,31 @@
+{
+  "width": 2250,
+  "height": 1500,
+  "focal_length_px": 2704.16357421875,
+  "translation_m": [
+    0.14386551082134247,
+    0.8632548451423645,
+    3.8447818756103516
+  ],
+  "rotation_world_to_camera": [
+    [
+      1,
+      0,
+      0
+    ],
+    [
+      0,
+      -1,
+      0
+    ],
+    [
+      0,
+      0,
+      -1
+    ]
+  ],
+  "world_frame": "MHR right-handed, Y up, meters",
+  "camera_frame": "OpenCV X right, Y down, Z forward",
+  "cx": 1125.0,
+  "cy": 750.0
+}

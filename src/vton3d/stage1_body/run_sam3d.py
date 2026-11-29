@@ -3,6 +3,7 @@
 import os
 import random
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -32,6 +33,54 @@ def rig_path():
     ).resolve()
 
 
+@contextmanager
+def sam_hub_sources():
+    """Resolve the upstream DINOv3 Hub entrypoint from a local checkout."""
+    import torch
+
+    offline = os.environ.get("HF_HUB_OFFLINE", "").lower() in {"1", "true", "yes", "on"}
+    candidates = []
+    if configured := os.environ.get("SAM3D_DINOV3_PATH"):
+        candidates.append(Path(configured).expanduser())
+    candidates.extend(
+        [
+            Path("third_party/dinov3"),
+            Path(torch.hub.get_dir()) / "facebookresearch_dinov3_main",
+            Path.home() / ".cache/torch/hub/facebookresearch_dinov3_main",
+        ]
+    )
+    original = torch.hub.load
+
+    def load(repo_or_dir, model, *args, source="github", **kwargs):
+        if (
+            source == "github"
+            and repo_or_dir.split(":")[0] == "facebookresearch/dinov3"
+        ):
+            for checkout in candidates:
+                if (checkout / "hubconf.py").is_file():
+                    return original(
+                        str(checkout.resolve()), model, *args, source="local", **kwargs
+                    )
+            if offline:
+                raise RuntimeError(
+                    "Offline SAM 3D Body needs a DINOv3 code checkout; set SAM3D_DINOV3_PATH "
+                    "or populate TORCH_HOME/hub/facebookresearch_dinov3_main on a login node."
+                )
+        if offline and source != "local":
+            raise RuntimeError(
+                f"Remote torch.hub source {repo_or_dir} is unavailable offline"
+            )
+        return original(repo_or_dir, model, *args, source=source, **kwargs)
+
+    # The pinned SAM backbone passes literal source="github" to torch.hub;
+    # even cached Hub calls may contact GitHub to resolve the default branch.
+    torch.hub.load = load
+    try:
+        yield
+    finally:
+        torch.hub.load = original
+
+
 def run(run_dir, seed):
     import torch
 
@@ -41,7 +90,6 @@ def run(run_dir, seed):
     if dest.exists():
         raise FileExistsError(f"Raw export already exists: {dest}")
     inputs = read_contract(stage / "input.json", BodyInput)
-    image = read_image(stage / inputs.image)
     if not torch.cuda.is_available():
         raise RuntimeError(
             "SAM3DBodyEstimator.process_one_image moves batches to CUDA. Use the CUDA Stage 1 environment."
@@ -67,30 +115,87 @@ def run(run_dir, seed):
     sys.path.insert(0, str(source))
     from sam_3d_body import SAM3DBodyEstimator, load_sam_3d_body
 
-    rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    views = [("front", inputs.image, inputs.mask)]
+    if inputs.profile:
+        views.append(("profile", inputs.profile, inputs.profile_mask))
+    # Segment before loading the estimator so SAM2 and SAM3D do not share VRAM.
+    observations = []
+    for view, filename, mask_path in views:
+        image = read_image(stage / filename)
+        rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        if mask_path:
+            mask = validate_mask(
+                read_image(stage / mask_path, cv2.IMREAD_GRAYSCALE), image
+            )
+            mask_source = mask_path
+        else:
+            mask, mask_source = segment(rgb, image, seed)
+        observations.append((view, image, rgb, mask, mask_source))
+    torch.cuda.empty_cache()
+    with sam_hub_sources():
+        model, cfg = load_sam_3d_body(
+            str(checkpoint), device="cuda", mhr_path=str(rig_path())
+        )
+    estimator = SAM3DBodyEstimator(sam_3d_body_model=model, model_cfg=cfg)
+    with TemporaryDirectory(dir=stage) as tmp:
+        output = Path(tmp) / "raw"
+        for view, image, rgb, mask, mask_source in observations:
+            folder = output if view == "front" else output / view
+            folder.mkdir()
+            metrics = infer_view(
+                folder, image, rgb, mask, mask_source, estimator, model, seed
+            )
+            if view == "front":
+                front_metrics = metrics
+        front_metrics = front_metrics.model_copy(
+            update={"latency_sec": perf_counter() - started}
+        )
+        write_contract(output / "metrics.json", front_metrics)
+        output.rename(dest)
+    print(front_metrics.model_dump_json())
+
+
+def segment(rgb, image, seed):
     height, width = image.shape[:2]
-    if inputs.mask is None:
+    sam2 = os.environ.get("SAM3D_SEGMENTOR_PATH")
+    if sam2:
         from tools.build_sam import HumanSegmentor
 
-        sam2 = os.environ.get("SAM3D_SEGMENTOR_PATH")
-        if not sam2:
-            raise ValueError(
-                "For photo-only input set SAM3D_SEGMENTOR_PATH to the SAM2 checkout with its SAM2.1 large checkpoint, or supply --mask."
-            )
         segmentor = HumanSegmentor(name="sam2", device="cuda", path=sam2)
         masks, _ = segmentor.run_sam(rgb, np.array([[0, 0, width, height]], np.float32))
-        mask = validate_mask(masks[0], image)
-        del segmentor
-    else:
-        mask = validate_mask(
-            read_image(stage / inputs.mask, cv2.IMREAD_GRAYSCALE), image
+        return validate_mask(masks[0], image), "sam2"
+
+    # Independent photo foreground for a single centered subject, without a
+    # segmentation checkpoint. A supplied binary mask takes precedence.
+    if min(width, height) < 8:
+        raise ValueError("Person image is too small for automatic segmentation")
+    labels = np.zeros((height, width), np.uint8)
+    cv2.setRNGSeed(seed % (2**31 - 1))
+    cv2.grabCut(
+        image,
+        labels,
+        (1, 1, width - 2, height - 2),
+        None,
+        None,
+        5,
+        cv2.GC_INIT_WITH_RECT,
+    )
+    n, components, stats, _ = cv2.connectedComponentsWithStats(
+        (labels % 2).astype(np.uint8)
+    )
+    if n < 2:
+        raise ValueError(
+            "GrabCut found no person foreground. Supply a binary person mask."
         )
+    mask = components == 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
+    return validate_mask(mask.astype(np.uint8), image), "grabcut"
+
+
+def infer_view(output, image, rgb, mask, mask_source, estimator, model, seed):
+    started = perf_counter()
+    height, width = image.shape[:2]
     x, y, w, h = cv2.boundingRect(mask)
     bbox = np.array([[x, y, x + w, y + h]], dtype=np.float32)
-    model, cfg = load_sam_3d_body(
-        str(checkpoint), device="cuda", mhr_path=str(rig_path())
-    )
-    estimator = SAM3DBodyEstimator(sam_3d_body_model=model, model_cfg=cfg)
     people = estimator.process_one_image(
         rgb, bboxes=bbox, masks=(mask != 0).astype(np.uint8)
     )
@@ -123,21 +228,17 @@ def run(run_dir, seed):
         rtol=1e-5,
     )
     apose = rig_mesh(model.head_pose.mhr, state, "cuda", apose=True)
-    with TemporaryDirectory(dir=stage) as tmp:
-        output = Path(tmp) / "raw"
-        output.mkdir()
-        rendered = export_body(
-            output, posed, apose, estimator.faces, camera, image, mask, state
-        )
-        metrics = RawMetrics(
-            seed=seed,
-            latency_sec=perf_counter() - started,
-            silhouette_iou_raw=silhouette_iou(rendered, mask),
-            mask_source=inputs.mask or "sam2",
-        )
-        write_contract(output / "metrics.json", metrics)
-        output.rename(dest)
-    print(metrics.model_dump_json())
+    rendered = export_body(
+        output, posed, apose, estimator.faces, camera, image, mask, state
+    )
+    metrics = RawMetrics(
+        seed=seed,
+        latency_sec=perf_counter() - started,
+        silhouette_iou_raw=silhouette_iou(rendered, mask),
+        mask_source=mask_source,
+    )
+    write_contract(output / "metrics.json", metrics)
+    return metrics
 
 
 def main():

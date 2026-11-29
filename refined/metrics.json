@@ -1,0 +1,13 @@
+{
+  "latency_sec": 9.537628553807735,
+  "silhouette_iou_raw": 0.7664561477684116,
+  "silhouette_iou_refined": 0.7903960754404789,
+  "seed": 42,
+  "refinement": {
+    "steps": [
+      0.5,
+      0.25
+    ],
+    "l2_weight": 0.01
+  }
+}

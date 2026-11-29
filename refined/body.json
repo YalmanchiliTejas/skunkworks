@@ -1,0 +1,7 @@
+{
+  "body_posed": "body_posed.obj",
+  "body_apose": "body_apose.obj",
+  "camera": "camera.json",
+  "person_mask": "person_mask.png",
+  "debug_overlay": "debug_overlay.png"
+}

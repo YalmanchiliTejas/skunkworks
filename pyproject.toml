@@ -9,7 +9,7 @@ requires-python = ">=3.11"
 dependencies = ["pydantic>=2,<3", "PyYAML>=6", "Pillow>=9"]
 
 [project.optional-dependencies]
-test = ["pytest>=7", "numpy>=1.24", "opencv-python>=4.8"]
+test = ["pytest>=7", "numpy>=1.24", "opencv-python>=4.8", "scipy>=1.10"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

@@ -1,0 +1,580 @@
+{
+  "pattern": {
+    "panels": {
+      "front": {
+        "translation": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "vertices": [
+          [
+            -26,
+            -69
+          ],
+          [
+            26,
+            -69
+          ],
+          [
+            26,
+            -21
+          ],
+          [
+            21,
+            -3
+          ],
+          [
+            9,
+            0
+          ],
+          [
+            0,
+            -9
+          ],
+          [
+            -9,
+            0
+          ],
+          [
+            -21,
+            -3
+          ],
+          [
+            -26,
+            -21
+          ]
+        ],
+        "edges": [
+          {
+            "endpoints": [
+              0,
+              1
+            ]
+          },
+          {
+            "endpoints": [
+              1,
+              2
+            ]
+          },
+          {
+            "endpoints": [
+              2,
+              3
+            ]
+          },
+          {
+            "endpoints": [
+              3,
+              4
+            ]
+          },
+          {
+            "endpoints": [
+              4,
+              5
+            ]
+          },
+          {
+            "endpoints": [
+              5,
+              6
+            ]
+          },
+          {
+            "endpoints": [
+              6,
+              7
+            ]
+          },
+          {
+            "endpoints": [
+              7,
+              8
+            ]
+          },
+          {
+            "endpoints": [
+              8,
+              0
+            ]
+          }
+        ]
+      },
+      "back": {
+        "translation": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "vertices": [
+          [
+            -26,
+            -69
+          ],
+          [
+            -26,
+            -21
+          ],
+          [
+            -21,
+            -3
+          ],
+          [
+            -9,
+            0
+          ],
+          [
+            0,
+            -3
+          ],
+          [
+            9,
+            0
+          ],
+          [
+            21,
+            -3
+          ],
+          [
+            26,
+            -21
+          ],
+          [
+            26,
+            -69
+          ]
+        ],
+        "edges": [
+          {
+            "endpoints": [
+              0,
+              1
+            ]
+          },
+          {
+            "endpoints": [
+              1,
+              2
+            ]
+          },
+          {
+            "endpoints": [
+              2,
+              3
+            ]
+          },
+          {
+            "endpoints": [
+              3,
+              4
+            ]
+          },
+          {
+            "endpoints": [
+              4,
+              5
+            ]
+          },
+          {
+            "endpoints": [
+              5,
+              6
+            ]
+          },
+          {
+            "endpoints": [
+              6,
+              7
+            ]
+          },
+          {
+            "endpoints": [
+              7,
+              8
+            ]
+          },
+          {
+            "endpoints": [
+              8,
+              0
+            ]
+          }
+        ]
+      },
+      "sleeve_right_front": {
+        "translation": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "vertices": [
+          [
+            26,
+            -21
+          ],
+          [
+            69,
+            -44.04
+          ],
+          [
+            71,
+            -29.400000000000002
+          ],
+          [
+            21,
+            -3
+          ]
+        ],
+        "edges": [
+          {
+            "endpoints": [
+              0,
+              1
+            ]
+          },
+          {
+            "endpoints": [
+              1,
+              2
+            ]
+          },
+          {
+            "endpoints": [
+              2,
+              3
+            ]
+          },
+          {
+            "endpoints": [
+              3,
+              0
+            ]
+          }
+        ]
+      },
+      "sleeve_right_back": {
+        "translation": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "vertices": [
+          [
+            26,
+            -21
+          ],
+          [
+            21,
+            -3
+          ],
+          [
+            71,
+            -29.400000000000002
+          ],
+          [
+            69,
+            -44.04
+          ]
+        ],
+        "edges": [
+          {
+            "endpoints": [
+              0,
+              1
+            ]
+          },
+          {
+            "endpoints": [
+              1,
+              2
+            ]
+          },
+          {
+            "endpoints": [
+              2,
+              3
+            ]
+          },
+          {
+            "endpoints": [
+              3,
+              0
+            ]
+          }
+        ]
+      },
+      "sleeve_left_front": {
+        "translation": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "vertices": [
+          [
+            -26,
+            -21
+          ],
+          [
+            -21,
+            -3
+          ],
+          [
+            -71,
+            -29.400000000000002
+          ],
+          [
+            -69,
+            -44.04
+          ]
+        ],
+        "edges": [
+          {
+            "endpoints": [
+              0,
+              1
+            ]
+          },
+          {
+            "endpoints": [
+              1,
+              2
+            ]
+          },
+          {
+            "endpoints": [
+              2,
+              3
+            ]
+          },
+          {
+            "endpoints": [
+              3,
+              0
+            ]
+          }
+        ]
+      },
+      "sleeve_left_back": {
+        "translation": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "vertices": [
+          [
+            -26,
+            -21
+          ],
+          [
+            -69,
+            -44.04
+          ],
+          [
+            -71,
+            -29.400000000000002
+          ],
+          [
+            -21,
+            -3
+          ]
+        ],
+        "edges": [
+          {
+            "endpoints": [
+              0,
+              1
+            ]
+          },
+          {
+            "endpoints": [
+              1,
+              2
+            ]
+          },
+          {
+            "endpoints": [
+              2,
+              3
+            ]
+          },
+          {
+            "endpoints": [
+              3,
+              0
+            ]
+          }
+        ]
+      }
+    },
+    "stitches": [
+      [
+        {
+          "panel": "front",
+          "edge": 1
+        },
+        {
+          "panel": "back",
+          "edge": 7
+        }
+      ],
+      [
+        {
+          "panel": "front",
+          "edge": 3
+        },
+        {
+          "panel": "back",
+          "edge": 5
+        }
+      ],
+      [
+        {
+          "panel": "front",
+          "edge": 2
+        },
+        {
+          "panel": "sleeve_right_front",
+          "edge": 3
+        }
+      ],
+      [
+        {
+          "panel": "back",
+          "edge": 6
+        },
+        {
+          "panel": "sleeve_right_back",
+          "edge": 0
+        }
+      ],
+      [
+        {
+          "panel": "sleeve_right_front",
+          "edge": 0
+        },
+        {
+          "panel": "sleeve_right_back",
+          "edge": 3
+        }
+      ],
+      [
+        {
+          "panel": "sleeve_right_front",
+          "edge": 2
+        },
+        {
+          "panel": "sleeve_right_back",
+          "edge": 1
+        }
+      ],
+      [
+        {
+          "panel": "front",
+          "edge": 8
+        },
+        {
+          "panel": "back",
+          "edge": 0
+        }
+      ],
+      [
+        {
+          "panel": "front",
+          "edge": 6
+        },
+        {
+          "panel": "back",
+          "edge": 2
+        }
+      ],
+      [
+        {
+          "panel": "front",
+          "edge": 7
+        },
+        {
+          "panel": "sleeve_left_front",
+          "edge": 0
+        }
+      ],
+      [
+        {
+          "panel": "back",
+          "edge": 1
+        },
+        {
+          "panel": "sleeve_left_back",
+          "edge": 3
+        }
+      ],
+      [
+        {
+          "panel": "sleeve_left_front",
+          "edge": 3
+        },
+        {
+          "panel": "sleeve_left_back",
+          "edge": 0
+        }
+      ],
+      [
+        {
+          "panel": "sleeve_left_front",
+          "edge": 1
+        },
+        {
+          "panel": "sleeve_left_back",
+          "edge": 2
+        }
+      ]
+    ],
+    "panel_order": [
+      "front",
+      "back",
+      "sleeve_right_front",
+      "sleeve_right_back",
+      "sleeve_left_front",
+      "sleeve_left_back"
+    ]
+  },
+  "parameters": {},
+  "parameter_order": [],
+  "properties": {
+    "units_in_meter": 100,
+    "normalize_panel_translation": false,
+    "normalized_edge_loops": true,
+    "curvature_coords": "relative"
+  }
+}

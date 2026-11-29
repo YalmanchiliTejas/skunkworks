@@ -1,3 +1,4 @@
-# Relative paths resolve from the project root. VTON_STAGE1_PYTHON overrides this.
+# Relative to the repository root. VTON_STAGE{1,2,3}_PYTHON override each executable.
 stage1: .venvs/stage1/bin/python
-
+stage2: .venvs/stage2/bin/python
+stage3: .venvs/stage3/bin/python
