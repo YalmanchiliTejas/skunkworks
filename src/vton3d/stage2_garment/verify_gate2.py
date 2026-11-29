@@ -98,7 +98,7 @@ def verify(run_dir):
         "vertex_count": len(xy),
         "triangle_count": len(mesh.faces),
         "stitch_vertex_pairs": len(mesh.stitches),
-        "template": extraction.choice.template,
+        "template": extraction.choice.template if extraction.choice else None,
         "fabric_family": prior.fabric_family,
     }
 

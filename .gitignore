@@ -8,3 +8,10 @@ prepared_dataset
 __pycache__/
 *.egg-info/
 .pytest_cache/
+
+# Garment diffusion research data and training artifacts belong on scratch
+*.parquet
+*.pt
+*.ckpt
+*.safetensors
+slurm-*.out

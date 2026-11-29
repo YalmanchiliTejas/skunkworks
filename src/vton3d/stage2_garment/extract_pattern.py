@@ -125,8 +125,24 @@ def extract(
     offline=False,
     template=None,
     backend="vlm_garmentcode_fallback",
+    gd_checkpoint=None,
 ):
     start = perf_counter()
+    if backend == "garment_diffusion":
+        from vton3d.garment_diffusion.sample import extract_diffusion
+
+        if template is not None or size != "M":
+            raise ValueError(
+                "Template selection and template size grading require the template backend"
+            )
+        return extract_diffusion(
+            run_dir,
+            checkpoint=gd_checkpoint,
+            garment=garment,
+            garment_mask=garment_mask,
+            garment_back=garment_back,
+            seed=seed,
+        )
     if backend == "chatgarment":
         raise NotImplementedError(
             "ChatGarment is not configured; use --backend vlm_garmentcode_fallback"
@@ -256,8 +272,9 @@ def main():
     parser.add_argument(
         "--backend",
         default="vlm_garmentcode_fallback",
-        choices=["chatgarment", "vlm_garmentcode_fallback"],
+        choices=["chatgarment", "vlm_garmentcode_fallback", "garment_diffusion"],
     )
+    parser.add_argument("--gd-checkpoint", type=Path)
     extract(**vars(parser.parse_args()))
 
 

@@ -71,9 +71,10 @@ def main():
     cli.add_argument("--weave-normal-map", action="store_true")
     cli.add_argument(
         "--backend",
-        choices=("chatgarment", "vlm_garmentcode_fallback"),
+        choices=("chatgarment", "vlm_garmentcode_fallback", "garment_diffusion"),
         default="vlm_garmentcode_fallback",
     )
+    cli.add_argument("--gd-checkpoint", type=Path)
     cli.add_argument("--template")
     cli.add_argument("--override-fabric")
     cli.add_argument("--device", default="cuda", help="Warp device for Stage 3")
@@ -100,13 +101,21 @@ def main():
 
     root = Path.cwd()
     run_dir = args.run_dir.resolve()
+    if args.backend == "garment_diffusion":
+        from .garment_diffusion.storage import scratch_path
+
+        run_dir = scratch_path(run_dir)
+        args.offline = True
     envs = Environments.model_validate(yaml.safe_load(args.envs.read_text()))
     executables = {}
     for stage in stages:
         runtime = "stage3" if stage == "stage4" else stage
         key = f"VTON_{runtime.upper()}_PYTHON"
         configured = getattr(envs, runtime)
-        executable = root / os.environ.get(key, configured)
+        interpreter = os.environ.get(key, configured)
+        if stage == "stage2" and args.backend == "garment_diffusion":
+            interpreter = os.environ.get("GD_PYTHON", interpreter)
+        executable = root / interpreter
         if not executable.is_file() or not os.access(executable, os.X_OK):
             cli.error(
                 f"Missing executable {executable}. Set {key} to the stage interpreter."
@@ -149,7 +158,14 @@ def main():
         invoke("stage1", "stage1_body.refine_shape", *depth)
     if "stage2" in stages:
         flags = ["--backend", args.backend]
-        for name in ("garment", "garment_mask", "garment_back", "template", "size"):
+        for name in (
+            "garment",
+            "garment_mask",
+            "garment_back",
+            "template",
+            "size",
+            "gd_checkpoint",
+        ):
             if value := getattr(args, name):
                 flags.extend(["--" + name.replace("_", "-"), str(value)])
         invoke("stage2", "stage2_garment.extract_pattern", *flags)

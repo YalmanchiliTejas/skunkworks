@@ -172,6 +172,7 @@ class PatternPanel(Contract):
 
 
 class StitchEndpoint(Contract):
+    same_direction: bool = False
     panel: str
     edge: Annotated[int, Field(ge=0)]
 
@@ -218,7 +219,7 @@ class PatternSpec(Contract):
 
 
 class GarmentPatternArtifact(Contract):
-    backend: Literal["chatgarment", "vlm_garmentcode_fallback"]
+    backend: Literal["chatgarment", "vlm_garmentcode_fallback", "garment_diffusion"]
     pattern_spec: Literal["pattern_spec.json"] = "pattern_spec.json"
     fabric_physics: Literal["fabric_physics.json"] = "fabric_physics.json"
     textile_prior: Literal["textile_prior.json"] = "textile_prior.json"
@@ -229,12 +230,13 @@ class GarmentPatternArtifact(Contract):
 
 class ExtractionMetrics(Contract):
     uv_outside_mask_rate: IoU | None = None
-    size: Literal["XS", "S", "M", "L", "XL"] = "M"
+    size: Literal["XS", "S", "M", "L", "XL"] | None = "M"
     measurements_px: dict[str, float] = Field(default_factory=dict)
     fitted_cm: dict[str, float] = Field(default_factory=dict)
     seed: int
     latency_sec: Annotated[float, Field(ge=0)]
-    choice: PatternChoice
+    choice: PatternChoice | None = None
+    diffusion_checkpoint: str | None = None
     pattern_source: str
     mask_source: Literal["provided", "alpha", "grabcut"]
     foreground_pixels: PositiveInt

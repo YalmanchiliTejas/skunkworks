@@ -164,13 +164,15 @@ def triangulate_panels(spec: PatternSpec, spacing: float = 0.013) -> Panels:
         offset += len(xy)
     stitches = []
     for a, b in pattern.stitches:
-        pair = np.column_stack(
-            (boundary_ids[a.panel, a.edge], boundary_ids[b.panel, b.edge][::-1])
-        )
-        stitches.extend(pair)
+        opposite = boundary_ids[b.panel, b.edge]
+        if not (a.same_direction or b.same_direction):
+            opposite = opposite[::-1]
+        pair = np.column_stack((boundary_ids[a.panel, a.edge], opposite))
+        # A dart can share its apex vertex before sewing. Warp only needs distinct pairs.
+        stitches.extend(pair[pair[:, 0] != pair[:, 1]])
+    if not len(stitches):
+        raise ValueError("Pattern has no distinct sewable vertex pairs")
     stitches = np.unique(np.sort(stitches, axis=1), axis=0)
-    if np.any(stitches[:, 0] == stitches[:, 1]):
-        raise ValueError("A seam cannot connect a vertex to itself")
     return Panels(
         np.vstack(vertices),
         np.vstack(faces),

@@ -1,6 +1,5 @@
 """Orthographic MHR geometry audit with a shared, per-pixel body/cloth depth buffer."""
 
-import cv2
 import numpy as np
 from PIL import Image
 
@@ -9,9 +8,11 @@ def _cross(a, b):
     return a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]
 
 
-def _rasterize(projected, faces, colors, vertex_light, width, height):
+def _rasterize(
+    projected, faces, colors, vertex_light, width, height, *, background=(246, 246, 246)
+):
     """Resolve nearest interpolated Z at pixel centers; larger Z is nearer."""
-    image = np.full((height * width, 3), (246, 246, 246), dtype=np.uint8)
+    image = np.full((height * width, 3), background, dtype=np.uint8)
     depth = np.full(height * width, -np.inf)
     winner = np.full(height * width, np.iinfo(np.int64).max, dtype=np.int64)
     tri = projected[faces]
@@ -77,6 +78,8 @@ def _rasterize(projected, faces, colors, vertex_light, width, height):
 
 def render_audit(body_vertices, body_faces, garment_vertices, garment_faces):
     """Return an RGB image of the final body and garment in four MHR world views."""
+    import cv2
+
     width, height, title_height, margin = 420, 600, 32, 12
     vertices = np.vstack((body_vertices, garment_vertices)).astype(np.float64)
     faces = np.vstack((body_faces, np.asarray(garment_faces) + len(body_vertices)))

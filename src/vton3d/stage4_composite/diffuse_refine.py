@@ -33,7 +33,7 @@ def build_prompt(stage2):
             (stage2 / "extraction.json").read_text()
         )
         descriptions = {
-            "garment_category": extract.choice.template,
+            "garment_category": extract.choice.template if extract.choice else "garment",
             "fabric_family": prior.fabric_family,
             "weave_type": prior.weave,
             "drape_notes": f"{prior.fit_intent} fit, {prior.fiber_composition}, {params.density_kg_m2 * 1000:g} GSM",
