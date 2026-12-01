@@ -531,6 +531,7 @@ def simulate(
     material,
     device="cuda",
     static_friction=DEFAULT_STATIC_FRICTION,
+    *, initial_positions=None, shoulder_vertices=None,
 ):
     """Sew on a static A-pose, transfer once, and relax on a static posed body."""
     from .build_panels import place_panels
@@ -546,7 +547,9 @@ def simulate(
     steps = {"a": 180, "b": 1, "c": 240}
     sweeps = 5
     device = wp.get_device(device)
-    initial = place_panels(panels, body_apose, body_faces)
+    initial = place_panels(panels, body_apose, body_faces) if initial_positions is None else np.asarray(initial_positions)
+    if initial.shape != (len(panels.labels), 3) or not np.isfinite(initial).all():
+        raise ValueError("Invalid initial garment positions")
     cloth = _Cloth(panels, initial, material, dt, device)
     indices = wp.array(np.asarray(body_faces).ravel(), dtype=int, device=device)
 
@@ -562,7 +565,7 @@ def simulate(
     shell = _accessible_shell(body_apose, body_faces, clearance, forward, device)
     heading = wp.vec3(*forward)
     max_dist = float(np.linalg.norm(np.ptp(body_apose, axis=0)) + 1)
-    shoulders = _shoulder_vertices(panels)
+    shoulders = _shoulder_vertices(panels) if shoulder_vertices is None else np.asarray(shoulder_vertices, dtype=int)
     # The distal sleeve bands need pose transport on large arm rotations.
     # Bind them from the collision-free A-pose initialization while dressing
     # the mannequin and release them with the other guides in phase C.

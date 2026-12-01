@@ -212,14 +212,13 @@ def project_texture(panels, rgba_path, back_path=None):
 
 
 def export_garment(
-    directory, vertices, panels, rgba_path, back_path=None, *, return_quality=False
+    directory, vertices, panels, rgba_path, back_path=None, *, return_quality=False, photo_projection=None
 ):
     import trimesh
 
     directory = Path(directory)
-    texture, uv, bleed, outside = project_texture_with_quality(
-        panels, rgba_path, back_path
-    )
+    texture, uv, bleed, outside = (project_texture_with_quality(panels, rgba_path, back_path)
+                                  if photo_projection is None else photo_projection)
     vertices = np.asarray(vertices)
     if vertices.shape != (len(uv), 3) or not np.isfinite(vertices).all():
         raise ValueError(

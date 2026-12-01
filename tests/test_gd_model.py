@@ -30,13 +30,13 @@ def test_front_only_matches_masked_back_and_affinity_is_symmetric():
     ).eval()
     front, back = torch.randn(2, 2, 4, 8)
     x = torch.randn(2, 2, 3, 22)
-    t, alpha = torch.zeros(2, dtype=torch.long), torch.ones(2)
+    t = torch.zeros(2, dtype=torch.long)
     missing = torch.ones(2, dtype=torch.bool)
     with torch.no_grad():
-        _, hidden = model(x, t, model.condition(front), alpha)
-        _, masked = model(x, t, model.condition(front, back, drop_back=missing), alpha)
+        _, hidden = model(x, t, model.condition(front))
+        _, masked = model(x, t, model.condition(front, back, drop_back=missing))
         torch.testing.assert_close(hidden, masked)
         for matrix in model.affinities(hidden):
             torch.testing.assert_close(matrix, matrix.transpose(1, 2))
-        _, uncond = model(x, t, model.condition(front, back, missing, missing), alpha)
+        _, uncond = model(x, t, model.condition(front, back, missing, missing))
         assert torch.isfinite(uncond).all()

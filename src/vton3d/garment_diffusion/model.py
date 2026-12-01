@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 
 @dataclass(frozen=True)
@@ -26,29 +27,30 @@ class DiTBlock(nn.Module):
         self.cross_norm = nn.LayerNorm(dim)
         self.ff_norm = nn.LayerNorm(dim)
         self.self_attn = nn.MultiheadAttention(dim, heads, batch_first=True)
-        self.cross_attn = nn.MultiheadAttention(dim, heads, batch_first=True)
+        self.heads = heads
+        self.cross_q = nn.Linear(dim, dim)
+        self.cross_kv = nn.Linear(dim, dim * 2)
+        self.cross_out = nn.Linear(dim, dim)
         self.ff = nn.Sequential(
             nn.Linear(dim, dim * 4), nn.GELU(), nn.Linear(dim * 4, dim)
         )
 
-    def forward(self, edges, context, edge_padding, view_padding):
+    def split_heads(self, x):
+        return x.unflatten(-1, (self.heads, -1)).transpose(1, 2)
+
+    def project_context(self, context):
+        k, v = self.cross_kv(context).chunk(2, dim=-1)
+        return self.split_heads(k), self.split_heads(v)
+
+    def forward(self, edges, keys, values, view_mask):
         q = self.self_norm(edges)
-        edges = (
-            edges
-            + self.self_attn(
-                q, q, q, key_padding_mask=edge_padding, need_weights=False
-            )[0]
+        # Activity is a denoising target. Every slot may send and receive information.
+        edges = edges + self.self_attn(q, q, q, need_weights=False)[0]
+        query = self.split_heads(self.cross_q(self.cross_norm(edges)))
+        attended = F.scaled_dot_product_attention(
+            query, keys, values, attn_mask=view_mask
         )
-        edges = (
-            edges
-            + self.cross_attn(
-                self.cross_norm(edges),
-                context,
-                context,
-                key_padding_mask=view_padding,
-                need_weights=False,
-            )[0]
-        )
+        edges = edges + self.cross_out(attended.transpose(1, 2).flatten(2))
         return edges + self.ff(self.ff_norm(edges))
 
 
@@ -94,38 +96,51 @@ class GarmentDiT(nn.Module):
             DiTBlock(d, config.heads) for _ in range(config.depth)
         )
         self.output_norm = nn.LayerNorm(d)
-        self.epsilon = nn.Linear(d, config.feature_dim)
+        self.x0_head = nn.Linear(d, config.feature_dim)
         self.stitch = SymmetricAffinity(d)
         self.flip = SymmetricAffinity(d)
 
     def condition(self, front, back=None, drop_front=None, drop_back=None):
         """Missing views are key-masked. Null is the sole key for unconditional CFG."""
-        b, p = front.shape[:2]
-        device = front.device
-        absent = torch.zeros(b, device=device, dtype=torch.bool)
-        front_missing = absent if drop_front is None else drop_front
-        context = [
-            self.null_view.expand(b, 1, -1),
-            self.clip_proj(front.to(self.view_emb.dtype)) + self.view_emb[0],
-        ]
-        back_missing = (
-            torch.ones_like(absent)
-            if back is None
-            else (absent if drop_back is None else drop_back)
+        front_features = (
+            self.clip_proj(front.to(self.view_emb.dtype)) + self.view_emb[0]
         )
-        masks = [
-            (~(front_missing & back_missing))[:, None],
-            front_missing[:, None].expand(-1, p),
-        ]
+        views = [front_features]
         if back is not None:
-            context.append(
+            views.append(
                 self.clip_proj(back.to(self.view_emb.dtype)) + self.view_emb[1]
             )
-            masks.append(back_missing[:, None].expand(-1, back.shape[1]))
-        return torch.cat(context, 1), torch.cat(masks, 1)
+        # Observed-only inference and overfit training need neither a null token nor a mask.
+        mask = None
+        if drop_front is not None or drop_back is not None:
+            batch = front.shape[0]
+            present = torch.ones(batch, device=front.device, dtype=torch.bool)
+            front_valid = present if drop_front is None else ~drop_front
+            back_valid = (
+                ~present
+                if back is None
+                else (present if drop_back is None else ~drop_back)
+            )
+            allowed = [
+                (~(front_valid | back_valid))[:, None],
+                front_valid[:, None].expand(-1, front.shape[1]),
+            ]
+            if back is not None:
+                allowed.append(back_valid[:, None].expand(-1, back.shape[1]))
+            views.insert(0, self.null_view.expand(batch, -1, -1))
+            # PyTorch SDPA uses True for permitted attention keys.
+            mask = torch.cat(allowed, dim=1)[:, None, None, :]
+        return self.prepare_context(torch.cat(views, dim=1), mask)
 
-    def forward(self, noisy, timestep, condition, alpha):
-        """The same noisy-activity padding rule is available during training and sampling."""
+    def prepare_context(self, context, mask=None):
+        """Cache each layer's image keys and values across all DDIM iterations."""
+        return tuple(block.project_context(context) for block in self.blocks), mask
+
+    def unconditional(self, batch):
+        return self.prepare_context(self.null_view.expand(batch, -1, -1))
+
+    def forward(self, noisy, timestep, condition):
+        """Predict normalized clean edge tokens and return their per-slot embeddings."""
         phase = timestep.float()[:, None] * self.freqs[None]
         t_emb = self.time_mlp(torch.cat((phase.cos(), phase.sin()), -1))
         hidden = (
@@ -134,16 +149,11 @@ class GarmentDiT(nn.Module):
             + self.edge_emb[None, :]
             + t_emb[:, None, None]
         ).flatten(1, 2)
-        # Mask only when the noise level makes the activity bit informative.
-        # Padded queries still predict activity and can become active on the next update.
-        activity = noisy[..., -1].flatten(1, 2)
-        edge_padding = (activity < 0.5 * alpha[:, None].sqrt()) & (alpha[:, None] > 0.9)
-        edge_padding = edge_padding & ~edge_padding.all(dim=1, keepdim=True)
-        context, view_padding = condition
-        for block in self.blocks:
-            hidden = block(hidden, context, edge_padding, view_padding)
+        layer_contexts, view_mask = condition
+        for block, (keys, values) in zip(self.blocks, layer_contexts, strict=True):
+            hidden = block(hidden, keys, values, view_mask)
         hidden = self.output_norm(hidden)
-        return self.epsilon(hidden).reshape_as(noisy), hidden
+        return self.x0_head(hidden).reshape_as(noisy), hidden
 
     def affinities(self, hidden):
         return self.stitch(hidden), self.flip(hidden)

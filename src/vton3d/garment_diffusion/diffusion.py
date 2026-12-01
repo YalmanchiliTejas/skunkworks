@@ -2,19 +2,23 @@
 
 import math
 from contextlib import nullcontext
+from itertools import pairwise
 
 import torch
 
 from .model import GarmentDiT, ModelConfig
+from .tokenizer import X0_LIMIT, denormalize_tokens
 
 
 def alpha_schedule(timesteps, device):
     if timesteps < 2:
         raise ValueError("At least two diffusion timesteps are required")
-    t = torch.arange(timesteps + 1, dtype=torch.float64, device=device) / timesteps
+    t = torch.linspace(0, 1, timesteps, dtype=torch.float64, device=device)
     alpha = torch.cos((t + 0.008) / 1.008 * math.pi * 0.5).square()
-    # Limit the final SNR to avoid extreme amplification from a nearly zero denominator.
-    return (alpha[1:] / alpha[0]).clamp_min(1e-5).float()
+    alpha = (alpha / alpha[0]).float()
+    # t=0 is clean; the final training state exactly matches the N(0,I) sampler prior.
+    alpha[0], alpha[-1] = 1, 0
+    return alpha
 
 
 def amp(device):
@@ -27,54 +31,84 @@ def amp(device):
 
 def load_sampler(checkpoint, device):
     state = torch.load(checkpoint, map_location="cpu", weights_only=True, mmap=True)
+    target = state.get("prediction_type", "epsilon")
+    if target != "x0":
+        raise ValueError(
+            f"Checkpoint prediction_type={target!r} is incompatible with this x0 sampler. "
+            "Use an x0-trained checkpoint, or the original epsilon sampler for a legacy checkpoint."
+        )
     model = GarmentDiT(ModelConfig(**state["model_config"]))
     model.load_state_dict(state["ema"])
     return model.to(device).eval(), state["norm_stats"]
 
 
+def _readout(model, stats, x0, conditioned):
+    """Classify stitches at the actual clean geometry that will be detokenized."""
+    ts = torch.zeros(x0.shape[0], dtype=torch.long, device=x0.device)
+    _, hidden = model(x0, ts, conditioned)
+    stitch, flip = model.affinities(hidden)
+    raw = denormalize_tokens(x0, stats)
+    return raw.cpu(), stitch.float().sigmoid().cpu(), flip.float().sigmoid().cpu()
+
+
 @torch.inference_mode()
 def sample_tokens(
-    model, stats, front, back=None, steps=50, cfg_scale=2.0, generator=None
+    model, stats, front, back=None, steps=50, cfg_scale=1.0, generator=None
 ):
     cfg = model.config
-    if not 2 <= steps <= cfg.timesteps:
-        raise ValueError(f"DDIM steps must be between 2 and {cfg.timesteps}")
+    if not 1 <= steps < cfg.timesteps:
+        raise ValueError(f"DDIM steps must be between 1 and {cfg.timesteps - 1}")
     if not math.isfinite(cfg_scale) or cfg_scale < 0:
         raise ValueError("CFG scale must be finite and nonnegative")
     device = next(model.parameters()).device
-    front = front.to(device)
-    back = None if back is None else back.to(device)
     batch = front.shape[0]
     shape = (batch, cfg.max_panels, cfg.max_edges_per_panel, cfg.feature_dim)
     x = torch.randn(shape, device=device, generator=generator)
     alpha = alpha_schedule(cfg.timesteps, device)
-    times = torch.linspace(cfg.timesteps - 1, 0, steps).round().long().tolist()
+    signal, noise = alpha.sqrt(), (1 - alpha).sqrt()
+    # Include the clean endpoint as a destination only. No division by sigma(0).
+    times = torch.linspace(cfg.timesteps - 1, 0, steps + 1).round().long().tolist()
     with amp(device):
-        conditioned = model.condition(front, back)
-        drop = torch.ones(batch, dtype=torch.bool, device=device)
-        unconditioned = (
-            None if cfg_scale == 1 else model.condition(front, None, drop_front=drop)
+        conditioned = model.condition(
+            front.to(device), None if back is None else back.to(device)
         )
-        for i, t in enumerate(times):
+        unconditioned = None if cfg_scale == 1 else model.unconditional(batch)
+        for t, prev in pairwise(times):
             ts = torch.full((batch,), t, device=device, dtype=torch.long)
-            a = alpha[t]
-            epsilon, _ = model(x, ts, conditioned, a.expand(batch))
-            epsilon = epsilon.float()
+            predicted, _ = model(x, ts, conditioned)
+            x0 = predicted.float()
             if unconditioned is not None:
-                null, _ = model(x, ts, unconditioned, a.expand(batch))
-                epsilon = null.float() + cfg_scale * (epsilon - null.float())
-            x0 = ((x - (1 - a).sqrt() * epsilon) / a.sqrt()).clamp(-20, 20)
-            if i + 1 < steps:
-                prev = alpha[times[i + 1]]
-                x = prev.sqrt() * x0 + (1 - prev).sqrt() * epsilon
-        # Read the stitch heads on the final denoised embeddings at near-zero noise.
-        _, hidden = model(x0, torch.zeros_like(ts), conditioned, alpha[0].expand(batch))
-        stitch, flip = model.affinities(hidden)
-    raw = x0 * stats["std"].to(device) + stats["mean"].to(device)
-    return raw.cpu(), stitch.float().sigmoid().cpu(), flip.float().sigmoid().cpu()
+                null, _ = model(x, ts, unconditioned)
+                x0 = null.float() + cfg_scale * (x0 - null.float())
+            x0 = x0.clamp(-X0_LIMIT, X0_LIMIT)
+            if prev:
+                epsilon = (x - signal[t] * x0) / noise[t]
+                x = signal[prev] * x0 + noise[prev] * epsilon
+        return _readout(model, stats, x0, conditioned)
 
 
-def decode_prediction(tokens, stitches, flips):
+@torch.inference_mode()
+def reconstruct_tokens(
+    model, stats, clean, front, back=None, timestep=10, generator=None
+):
+    """One x0 prediction from q(x_t | normalized target); this is a teacher-forced metric."""
+    device = next(model.parameters()).device
+    if not 0 <= timestep < model.config.timesteps:
+        raise ValueError("Reconstruction timestep is outside the training schedule")
+    clean = clean.to(device).float()
+    alpha = alpha_schedule(model.config.timesteps, device)[timestep]
+    noise = torch.randn(clean.shape, device=device, generator=generator)
+    noisy = alpha.sqrt() * clean + (1 - alpha).sqrt() * noise
+    ts = torch.full((len(clean),), timestep, device=device, dtype=torch.long)
+    with amp(device):
+        condition = model.condition(
+            front.to(device), None if back is None else back.to(device)
+        )
+        x0, _ = model(noisy, ts, condition)
+        return _readout(model, stats, x0.float().clamp(-X0_LIMIT, X0_LIMIT), condition)
+
+
+def decode_prediction(tokens, stitches, flips, *, repair_crossings=True):
     from .tokenizer import detokenize_to_spec
 
     # Project each panel's noisy occupancy bits to the nearest legal filled prefix.
@@ -89,11 +123,17 @@ def decode_prediction(tokens, stitches, flips):
         raise ValueError("The sample contains no active panels")
     edge_indices = torch.arange(tokens.shape[1], device=tokens.device)
     tokens[..., -1] = panel_mask[:, None] & (edge_indices <= last[:, None])
-    return detokenize_to_spec(tokens, stitches, panel_mask, flip_probs=flips)
+    return detokenize_to_spec(
+        tokens,
+        stitches,
+        panel_mask,
+        flip_probs=flips,
+        repair_crossings=repair_crossings,
+    )
 
 
 def sample_patterns(
-    model, stats, front, back=None, steps=50, cfg_scale=2.0, generator=None
+    model, stats, front, back=None, steps=50, cfg_scale=1.0, generator=None
 ):
     predictions = sample_tokens(model, stats, front, back, steps, cfg_scale, generator)
     return [decode_prediction(*row) for row in zip(*predictions)]

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 from scipy.spatial.transform import Rotation
 
 from vton3d.garment_diffusion.tokenizer import (
@@ -52,6 +53,11 @@ def check_round_trip(source):
         encoded["flips"],
         encoded["panel_names"],
     )
+    assert_restored(source, restored)
+    return encoded
+
+
+def assert_restored(source, restored):
     panels = source["pattern"]["panels"]
     assert panels.keys() == restored["pattern"]["panels"].keys()
     units = source["properties"]["units_in_meter"]
@@ -87,7 +93,6 @@ def check_round_trip(source):
         actual = Rotation.from_euler("XYZ", dest["rotation"], degrees=True).as_matrix()
         np.testing.assert_allclose(expected, actual, atol=1e-6)
     assert stitch_set(source) == stitch_set(restored)
-    return encoded
 
 
 def test_geometry_placement_and_gathered_seam():
@@ -192,3 +197,110 @@ def test_real_garmentcodedata_collared_top_and_dress():
     pytest.fail(
         f"Expected real collared top and dress in {raw}, found {sorted(covered)}"
     )
+
+
+def test_real_round_trip_after_active_panel_shuffle():
+    from vton3d.garment_diffusion.train import prepare_batch
+
+    raw = Path(os.environ["SCRATCH"]) / "garment_diffusion" / "raw_parquet"
+    # Verify both native orientation cases on a garment large enough to shuffle.
+    source = next(
+        spec
+        for spec in _real_samples(raw)
+        if len(spec["pattern"]["panels"]) >= 6
+        and {len(s) for s in spec["pattern"]["stitches"]} == {2, 3}
+    )
+    encoded = tokenize_spec(source, 37, 39)
+    tokens = encoded["edge_tokens"]
+    seams = encoded["stitches"].triu(1).nonzero()
+    row = {
+        "edge_tokens": tokens,
+        "stitch_pairs": seams,
+        "stitch_flips": encoded["flips"][seams[:, 0], seams[:, 1]],
+        "clip": torch.ones(2, 1, 1),
+    }
+    stats = {"mean": torch.zeros(tokens.size(-1)), "std": torch.ones(tokens.size(-1))}
+    x, clip, truth, flips = prepare_batch(
+        [row], stats, "cpu", "shuffle_active", torch.Generator().manual_seed(17)
+    )
+    m = len(encoded["panel_names"])
+    assert torch.equal(x[0, :, :, -1].any(-1), torch.arange(tokens.size(0)) < m)
+    assert not torch.equal(x[0, :m], tokens[:m]), (
+        "The test must exercise a nonidentity permutation"
+    )
+    # Recover original identities independently by full, unchanged edge records. This
+    # catches lost/duplicated panels or changed edge order before we compare the seams.
+    matches = (x[0, :m, None] == tokens[None, :m]).flatten(2).all(-1)
+    assert (matches.sum(1) == 1).all() and (matches.sum(0) == 1).all()
+    names = [encoded["panel_names"][i] for i in matches.long().argmax(1).tolist()]
+    decoded = detokenize_to_spec(
+        x[0], truth[0], x[0, :, :, -1].any(-1), flips[0], names
+    )
+    assert torch.equal(clip[0], row["clip"])
+    assert_restored(source, decoded)
+
+
+@pytest.mark.parametrize("mode", ["spatial_sort", "shuffle_active"])
+def test_panel_order_packs_holes_and_zeroes_inactive_edges(mode):
+    from vton3d.garment_diffusion.train import prepare_batch
+
+    tokens = torch.full((8, 4, 22), float("nan"))
+    tokens[..., -1] = 0
+    placements = {0: [1, 2, 5], 2: [0, 3, 0], 3: [-1, 2, 5], 5: [1, 2, 5], 7: [2, 2, 4]}
+    for i, xyz in placements.items():
+        # Deliberately leave edge zero inactive on one panel.
+        edges = tokens[i, 1:3] if i == 7 else tokens[i, :2]
+        edges[:] = i + 10
+        edges[:, 12:15] = torch.tensor(xyz)
+        edges[:, -1] = 1
+    row = {
+        "edge_tokens": tokens,
+        "clip": torch.zeros(2, 1, 1),
+        "stitch_pairs": torch.tensor([[0, 7 * 4 + 1], [2 * 4, 5 * 4 + 1]]),
+        "stitch_flips": torch.tensor([True, False]),
+    }
+    # Nonidentity activity statistics should have no effect on the binary channel.
+    stats = {"mean": torch.full((22,), 2.0), "std": torch.full((22,), 4.0)}
+    x, _, truth, flips = prepare_batch(
+        [row], stats, "cpu", mode, torch.Generator().manual_seed(73)
+    )
+    active = x[0, ..., -1].bool()
+    assert torch.equal(active.any(-1), torch.arange(8) < len(placements))
+    assert torch.equal(x[0, ..., -1], active.float())
+    assert torch.isfinite(x).all() and not x[0, ~active].any()
+    assert not torch.signbit(x[0, ~active]).any()
+    # Recover panel identities from normalized feature 0 on an active edge.
+    original = [
+        int(x[0, p, active[p], 0][0] * 4 + 2 - 10) for p in range(len(placements))
+    ]
+    assert sorted(original) == sorted(placements)
+    if mode == "spatial_sort":
+        assert original == [2, 3, 0, 5, 7]  # Height, frontness, x; ties stable.
+    for new, old in enumerate(original):
+        assert torch.equal(active[new], tokens[old, :, -1].bool())
+    assert truth.sum() == 4 and flips.sum() == 2
+    for (a, b), flip in zip(
+        row["stitch_pairs"].tolist(), row["stitch_flips"], strict=True
+    ):
+        i = 4 * original.index(a // 4) + a % 4
+        j = 4 * original.index(b // 4) + b % 4
+        assert truth[0, i, j] and truth[0, j, i]
+        assert flips[0, i, j] == flips[0, j, i] == flip
+
+
+def test_x0_clamp_preserves_rare_native_curve_flags():
+    from vton3d.garment_diffusion.tokenizer import (
+        denormalize_tokens,
+        normalize_tokens,
+        x0_norm_stats,
+    )
+
+    raw = torch.zeros(2, 22)
+    raw[:, -1] = 1
+    raw[1, [8, 10, 11]] = torch.tensor([3.0, 1.0, 1.0])
+    shard_stats = {"mean": torch.full((22,), 0.01), "std": torch.full((22,), 0.02)}
+    effective = x0_norm_stats(shard_stats)
+    normalized = normalize_tokens(raw, effective)
+    restored = denormalize_tokens(normalized.clamp(-6, 6), effective)
+    torch.testing.assert_close(restored, raw)
+    assert shard_stats["std"][10].item() == pytest.approx(0.02)

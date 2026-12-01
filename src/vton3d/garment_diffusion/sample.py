@@ -36,7 +36,7 @@ def extract_diffusion(
     garment_mask=None,
     seed=42,
     steps=50,
-    cfg_scale=2.0,
+    cfg_scale=1.0,
     device="cuda",
 ):
     from vton3d.schemas import ExtractionMetrics, GarmentPatternArtifact
@@ -135,7 +135,12 @@ def main():
     cli.add_argument("--garment-back", type=Path)
     cli.add_argument("--garment-mask", type=Path)
     cli.add_argument("--steps", type=int, default=50)
-    cli.add_argument("--cfg-scale", type=float, default=2.0)
+    cli.add_argument(
+        "--cfg-scale",
+        type=float,
+        default=1.0,
+        help="Use 1 for checkpoints trained without conditioning dropout",
+    )
     cli.add_argument("--seed", type=int, default=42)
     cli.add_argument("--device", choices=["cpu", "cuda"], default="cuda")
     extract_diffusion(**vars(cli.parse_args()))

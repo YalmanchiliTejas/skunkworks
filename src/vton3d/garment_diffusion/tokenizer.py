@@ -19,6 +19,58 @@ STRAIGHT, QUADRATIC, CUBIC, CIRCLE = range(4)
 _TYPES = {"quadratic": QUADRATIC, "cubic": CUBIC, "circle": CIRCLE}
 
 
+X0_LIMIT = 6.0
+
+
+def x0_norm_stats(shard_stats):
+    """Keep discrete values reachable when a rare category is more than six std from its mean."""
+    mean = shard_stats["mean"]
+    std = shard_stats["std"].clone()
+    for feature, maximum in ((8, CIRCLE), (10, 1), (11, 1)):
+        span = torch.maximum(mean[feature].abs(), (maximum - mean[feature]).abs())
+        std[feature] = torch.maximum(std[feature], span / X0_LIMIT)
+    return {"mean": mean, "std": std}
+
+
+def panel_permutation(tokens, panel_order, generator=None):
+    """Return the old slot for each new slot; the input is in physical units."""
+    active = tokens[..., -1] > 0.5
+    panels = active.any(dim=2)
+    if panel_order == "shuffle_active":
+        priority = torch.rand(panels.shape, device=tokens.device, generator=generator)
+        return priority.masked_fill(~panels, float("inf")).argsort(dim=1, stable=True)
+    if panel_order != "spatial_sort":
+        raise ValueError(f"Unknown panel order {panel_order!r}")
+
+    # Placement is repeated on valid edges. Padding can appear anywhere in a row.
+    first = active.long().argmax(dim=2)
+    translation = (
+        tokens[..., 12:15]
+        .gather(2, first[:, :, None, None].expand(-1, -1, 1, 3))
+        .squeeze(2)
+        .masked_fill(~panels[..., None], 0)
+    )
+    tx, ty, tz = translation.unbind(-1)
+    # Stable passes from least to most significant yield (-ty, -tz, tx, original slot).
+    order = tx.argsort(dim=1, stable=True)
+    for key in (-tz, -ty, (~panels).long()):
+        order = order.gather(1, key.gather(1, order).argsort(dim=1, stable=True))
+    return order
+
+
+def normalize_tokens(raw, stats):
+    """Normalize active geometry in its stored units; padding is exactly zero."""
+    active = raw[..., -1:] > 0.5
+    geom = (raw[..., :-1] - stats["mean"][:-1].to(raw)) / stats["std"][:-1].to(raw)
+    return torch.cat((geom.masked_fill(~active, 0.0), active.to(raw)), dim=-1)
+
+
+def denormalize_tokens(clean, stats):
+    """Reverse shard statistics into raw edge units. Activity is an unscaled channel."""
+    geom = clean[..., :-1] * stats["std"][:-1].to(clean) + stats["mean"][:-1].to(clean)
+    return torch.cat((geom, clean[..., -1:]), dim=-1)
+
+
 def _perp(vec):
     return np.array([-vec[1], vec[0]])
 
@@ -244,17 +296,34 @@ def _decode_edge(row, j, vertices):
             "type": "cubic",
             "params": [(axes @ c1).tolist(), (axes @ c2).tolist()],
         }
+    return edge, _bezier_length(delta, c1, c2)
+
+
+def _bezier_length(delta, c1, c2):
     # Gauss-Legendre integration of speed for the stitch-length gate.
     speed = 3 * (
         (1 - _QUAD_T) ** 2 * c1
         + 2 * (1 - _QUAD_T) * _QUAD_T * (c2 - c1)
         + _QUAD_T**2 * (delta - c2)
     )
-    return edge, np.dot(_QUAD_W, np.linalg.norm(speed, axis=1))
+    return np.dot(_QUAD_W, np.linalg.norm(speed, axis=1))
 
 
 _nodes, _weights = np.polynomial.legendre.leggauss(24)
 _QUAD_T, _QUAD_W = (_nodes[:, None] + 1) * 0.5, _weights * 0.5
+
+
+def native_edge_length(panel, index, units):
+    """Curve length in metres under the same quadrature used for seam matching."""
+    row = _edge_vector(panel, index, units)
+    delta = row[2:4]
+    if row[8] == STRAIGHT:
+        return np.linalg.norm(delta)
+    if row[8] == CIRCLE:
+        radius, large, sweep = row[9:12]
+        _, angle = _arc(delta, radius, large, sweep)
+        return max(radius, np.linalg.norm(delta) / 2) * abs(angle)
+    return _bezier_length(delta, row[4:6], delta + row[6:8])
 
 
 def _matched_pairs(adjacency, ids, lengths):
@@ -291,7 +360,13 @@ def _matched_pairs(adjacency, ids, lengths):
 
 
 def detokenize_to_spec(
-    edge_tokens, stitch_probs, panel_mask, flip_probs=None, panel_names=None
+    edge_tokens,
+    stitch_probs,
+    panel_mask,
+    flip_probs=None,
+    panel_names=None,
+    *,
+    repair_crossings=True,
 ):
     """Decode raw (unnormalized) metres to an instantiated centimetre GarmentCode spec.
 
@@ -320,7 +395,7 @@ def detokenize_to_spec(
         rows = tokens[i, active]
         if len(rows) < 2 or not np.isfinite(rows).all():
             raise ValueError(f"Active panel {i} has an invalid boundary")
-        name = panel_names[i] if panel_names is not None else f"panel_{i}"
+        name = panel_names[i] if panel_names is not None else f"panel_{len(panels)}"
         if name in panels:
             raise ValueError(f"Duplicate panel name {name!r}")
         # Project disagreeing copies of each vertex to the least-squares shared endpoint.
@@ -349,7 +424,7 @@ def detokenize_to_spec(
         ):
             stitch.append("right_wrong")
         stitches.append(stitch)
-    return {
+    spec = {
         "pattern": {
             "panels": panels,
             "panel_order": list(panels),
@@ -364,3 +439,9 @@ def detokenize_to_spec(
         "parameters": {},
         "parameter_order": [],
     }
+
+    if repair_crossings and graph.dtype != np.bool_:
+        from .stage2_adapter import repair_predicted_spec
+
+        return repair_predicted_spec(spec)
+    return spec
