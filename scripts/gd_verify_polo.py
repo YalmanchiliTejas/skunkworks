@@ -13,6 +13,7 @@ from PIL import Image
 from vton3d.stage3_drape.metrics import fingerprint_inputs
 
 r = Path(sys.argv[1])
+photo_dir = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(os.environ["SCRATCH"]) / "tryon-inputs"
 a = r / "stage4/tryon_scene.glb"
 
 
@@ -47,8 +48,8 @@ report = dict(
     fabric="cotton_jersey",
     run=r.name,
     photos={
-        p.name: sha(p)
-        for p in (Path(os.environ["SCRATCH"]) / "tryon-inputs").glob("*.jpg")
+        name: sha(photo_dir / name)
+        for name in ("front.jpg", "profile.jpg", "garment-front.jpg", "garment-back.jpg")
     },
     specification_sha256=sha(r / "stage2/garment_specification.json"),
     scene_sha256=sha(a),
