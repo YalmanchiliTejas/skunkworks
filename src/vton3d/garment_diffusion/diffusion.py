@@ -53,17 +53,48 @@ def _readout(model, stats, x0, conditioned):
 
 @torch.inference_mode()
 def sample_tokens(
-    model, stats, front, back=None, steps=50, cfg_scale=1.0, generator=None
+    model,
+    stats,
+    front,
+    back=None,
+    steps=50,
+    cfg_scale=1.0,
+    generator=None,
+    *,
+    seeds=None,
 ):
     cfg = model.config
     if not 1 <= steps < cfg.timesteps:
         raise ValueError(f"DDIM steps must be between 1 and {cfg.timesteps - 1}")
-    if not math.isfinite(cfg_scale) or cfg_scale < 0:
-        raise ValueError("CFG scale must be finite and nonnegative")
     device = next(model.parameters()).device
     batch = front.shape[0]
-    shape = (batch, cfg.max_panels, cfg.max_edges_per_panel, cfg.feature_dim)
-    x = torch.randn(shape, device=device, generator=generator)
+    scales = torch.as_tensor(cfg_scale, dtype=torch.float32)
+    if (
+        scales.shape not in ((), (batch,))
+        or not torch.isfinite(scales).all()
+        or (scales < 0).any()
+    ):
+        raise ValueError(
+            "CFG scale must be finite and nonnegative, scalar or one per sample"
+        )
+    guided = bool((scales != 1).any())
+    scales = scales.to(device).reshape(-1, 1, 1, 1)
+    shape = (cfg.max_panels, cfg.max_edges_per_panel, cfg.feature_dim)
+    if seeds is None:
+        x = torch.randn((batch, *shape), device=device, generator=generator)
+    else:
+        if generator is not None or len(seeds) != batch:
+            raise ValueError("Provide one seed per candidate and omit generator")
+        x = torch.stack(
+            [
+                torch.randn(
+                    shape,
+                    device=device,
+                    generator=torch.Generator(device=device).manual_seed(seed),
+                )
+                for seed in seeds
+            ]
+        )
     alpha = alpha_schedule(cfg.timesteps, device)
     signal, noise = alpha.sqrt(), (1 - alpha).sqrt()
     # Include the clean endpoint as a destination only. No division by sigma(0).
@@ -72,14 +103,14 @@ def sample_tokens(
         conditioned = model.condition(
             front.to(device), None if back is None else back.to(device)
         )
-        unconditioned = None if cfg_scale == 1 else model.unconditional(batch)
+        unconditioned = model.unconditional(batch) if guided else None
         for t, prev in pairwise(times):
             ts = torch.full((batch,), t, device=device, dtype=torch.long)
             predicted, _ = model(x, ts, conditioned)
             x0 = predicted.float()
             if unconditioned is not None:
                 null, _ = model(x, ts, unconditioned)
-                x0 = null.float() + cfg_scale * (x0 - null.float())
+                x0 = null.float() + scales * (x0 - null.float())
             x0 = x0.clamp(-X0_LIMIT, X0_LIMIT)
             if prev:
                 epsilon = (x - signal[t] * x0) / noise[t]
@@ -108,7 +139,9 @@ def reconstruct_tokens(
         return _readout(model, stats, x0.float().clamp(-X0_LIMIT, X0_LIMIT), condition)
 
 
-def decode_prediction(tokens, stitches, flips, *, repair_crossings=True):
+def decode_prediction(
+    tokens, stitches, flips, *, repair_crossings=True, diagnostics=None
+):
     from .tokenizer import detokenize_to_spec
 
     # Project each panel's noisy occupancy bits to the nearest legal filled prefix.
@@ -119,6 +152,8 @@ def decode_prediction(tokens, stitches, flips, *, repair_crossings=True):
     prefix_gain[:, 0] = -torch.inf
     gain, last = prefix_gain.max(dim=1)
     panel_mask = gain > 0
+    if diagnostics is not None:
+        diagnostics["panel_count"] = int(panel_mask.sum())
     if not panel_mask.any():
         raise ValueError("The sample contains no active panels")
     edge_indices = torch.arange(tokens.shape[1], device=tokens.device)
@@ -129,6 +164,7 @@ def decode_prediction(tokens, stitches, flips, *, repair_crossings=True):
         panel_mask,
         flip_probs=flips,
         repair_crossings=repair_crossings,
+        diagnostics=diagnostics,
     )
 
 

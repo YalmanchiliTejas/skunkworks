@@ -133,7 +133,12 @@ def test_predicted_crossing_damps_only_implicated_bezier_and_preserves_annotatio
     validate_topology(repaired)
     tokens, stitches, flips = prediction
     gt = detokenize_to_spec(tokens, stitches.bool(), torch.tensor([True]), flips.bool())
-    assert gt == raw
+    # Boolean labels preserve the source annotation. Neural edges use geometric
+    # endpoint order, which is opposite on these two sides of the rectangle.
+    a, b, flag = gt["pattern"]["stitches"][0]
+    assert flag == "right_wrong"
+    assert raw["pattern"]["stitches"] == [[a, b]]
+    assert gt["pattern"]["panels"] == raw["pattern"]["panels"]
 
 
 def test_straight_bowtie_is_irreparable_and_scores_stay_separate(monkeypatch):

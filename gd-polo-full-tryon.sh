@@ -32,13 +32,34 @@ else
     if [[ -f "$input/front-mask.png" ]]; then body+=(--mask "$input/front-mask.png"); fi
     if [[ -f "$input/profile-mask.png" ]]; then body+=(--profile-mask "$input/profile-mask.png"); fi
 fi
+# Optional fourth argument reuses the body fitted to these same person photos.
+reuse_run="${4:-}"
+if [[ -n "$reuse_run" ]]; then
+    "$GD_PYTHON" - "$input" "$reuse_run/stage1" <<'CHECK_PHOTOS'
+import sys
+from pathlib import Path
+from PIL import Image, ImageOps
+
+photos, stage = map(Path, sys.argv[1:])
+for photo, saved in (("front.jpg", "person.png"), ("profile.jpg", "person_profile.png")):
+    with Image.open(photos / photo) as source, Image.open(stage / saved) as fitted:
+        original = ImageOps.exif_transpose(source).convert("RGB")
+        if original.size != fitted.size or original.tobytes() != fitted.convert("RGB").tobytes():
+            raise ValueError(f"{photos / photo} differs from the body input {stage / saved}")
+CHECK_PHOTOS
+fi
 cfg="${1:-2.0}"; steps="${2:-100}"
 printf 'checkpoint=%s\ncfg=%s\nsteps=%s\nseed=42\n' "$GARMENT_DIFFUSION_ROOT/checkpoints/pilot-full/best.pt" "$cfg" "$steps" > "$run/sampling.txt"
 echo "$run"
 "$GD_PYTHON" -m vton3d.garment_diffusion.sample --checkpoint "$GARMENT_DIFFUSION_ROOT/checkpoints/pilot-full/best.pt" --run-dir "$run" --garment-front "$input/garment-front.jpg" --garment-back "$input/garment-back.jpg" --steps "$steps" --cfg-scale "$cfg" --seed 42
 "$VTON_STAGE3_PYTHON" -m vton3d.stage2_garment.infer_material --run-dir "$run" --override-fabric cotton_jersey --seed 42
 "$VTON_STAGE3_PYTHON" -m vton3d.stage2_garment.verify_gate2 --run-dir "$run"
-"$GD_PYTHON" -m vton3d.orchestrator --run-dir "$run" --stages stage1 --backend garment_diffusion "${body[@]}" --offline
+if [[ -n "$reuse_run" ]]; then
+    cp -RL "$reuse_run/stage1" "$run/stage1"
+    echo "Reused Stage 1 from $reuse_run"
+else
+    "$GD_PYTHON" -m vton3d.orchestrator --run-dir "$run" --stages stage1 --backend garment_diffusion "${body[@]}" --offline
+fi
 "$VTON_STAGE3_PYTHON" -m vton3d.stage1_body.verify_gate1 --run-dir "$run"
 "$VTON_STAGE3_PYTHON" -m vton3d.garment_diffusion.drape "$run"
 "$VTON_STAGE3_PYTHON" -m vton3d.stage4_export.export_assets --run-dir "$run" --seed 42

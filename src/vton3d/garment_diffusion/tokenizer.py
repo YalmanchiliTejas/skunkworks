@@ -12,6 +12,7 @@ import warnings
 
 import numpy as np
 import torch
+from scipy.spatial.distance import cdist
 from scipy.spatial.transform import Rotation
 
 FEATURE_DIM = 22
@@ -326,37 +327,93 @@ def native_edge_length(panel, index, units):
     return _bezier_length(delta, row[4:6], delta + row[6:8])
 
 
-def _matched_pairs(adjacency, ids, lengths):
-    """Boolean labels are authoritative; generated probabilities are geometrically gated."""
-    prob = adjacency[np.ix_(ids, ids)]
-    if prob.dtype == np.bool_:
-        if (
-            not np.array_equal(prob, prob.T)
-            or np.diag(prob).any()
-            or (prob.sum(axis=1) > 1).any()
-            or prob.sum() != np.count_nonzero(adjacency)
-        ):
-            raise ValueError("Invalid ground-truth stitch graph")
-        return np.argwhere(np.triu(prob, k=1))
-    if not np.isfinite(prob).all() or np.any((prob < 0) | (prob > 1)):
-        raise ValueError("stitch_probs must contain finite probabilities in [0,1]")
-    score = (prob + prob.T) * 0.5
-    ratio = np.asarray(lengths)[:, None] / np.asarray(lengths)[None, :]
-    # Check the requested ratio with each pair in canonical (a,b) order.
-    eligible = np.triu((ratio >= 0.75) & (ratio <= 1.33) & (score >= 0.5), k=1)
-    score = np.where(eligible | eligible.T, score, -1.0)
+def _mutual_pairs(scores, eligible):
+    """Iteratively accept disjoint reciprocal best choices. Ties follow edge order."""
+    upper = np.triu(eligible, k=1)
+    scores = np.where(upper | upper.T, scores, -np.inf)
     pairs = []
-    while len(score):
-        best = np.argmax(score, axis=1)
-        idx = np.arange(len(score))
-        left = idx[(idx < best) & (best[best] == idx) & (score[idx, best] >= 0.5)]
+    idx = np.arange(len(scores))
+    while True:
+        best = scores.argmax(axis=1)
+        left = idx[(idx < best) & (best[best] == idx) & np.isfinite(scores[idx, best])]
         if not len(left):
-            break
+            return pairs
         right = best[left]
         pairs.extend(zip(left, right))
         matched = np.r_[left, right]
-        score[matched, :] = score[:, matched] = -1.0
-    return pairs
+        scores[matched, :] = scores[:, matched] = -np.inf
+
+
+def _world_edges(panels):
+    points = []
+    for panel in panels.values():
+        rotation = Rotation.from_euler("XYZ", panel["rotation"], degrees=True)
+        translation = np.asarray(panel["translation"]) / 100
+        for j in range(len(panel["edges"])):
+            xy = sample_edge(panel, j, 100, [0, 0.5, 1])
+            points.append(
+                rotation.apply(np.column_stack((xy, np.zeros(3)))) + translation
+            )
+    return np.asarray(points)
+
+
+def _predicted_seams(prob, lengths, panels, slots, diagnostics):
+    if not np.isfinite(prob).all() or np.any((prob < 0) | (prob > 1)):
+        raise ValueError("stitch_probs must contain finite probabilities in [0,1]")
+    prob = (prob + prob.T) * 0.5
+    start, mid, end = _world_edges(panels).transpose(1, 0, 2)
+    forward = cdist(start, start) + cdist(end, end)
+    cross = cdist(start, end)
+    backward = cross + cross.T
+    reverse = backward <= forward
+    distance = (np.minimum(forward, backward) + cdist(mid, mid)) / 3
+    ratio = np.asarray(lengths)[:, None] / np.asarray(lengths)[None, :]
+    different = slots[:, None] != slots[None, :]
+    # Native single-panel darts keep their neural length gate.
+    valid = np.where(
+        different,
+        (distance <= 0.18) & (ratio >= 0.70) & (ratio <= 1.43),
+        (ratio >= 0.75) & (ratio <= 1.33),
+    )
+    neural = prob >= 0.5
+    pairs = _mutual_pairs(prob, neural & valid)
+    unmatched = np.ones(len(prob), dtype=bool)
+    for a, b in pairs:
+        unmatched[[a, b]] = False
+    tangents = end - start
+    chords = np.linalg.norm(tangents, axis=1)
+    tangents /= chords[:, None]
+    alignment = np.abs(tangents @ tangents.T)
+    # Short adjacent hem segments can pass both absolute distance and angle gates.
+    # Require their projected spans to overlap along both chord directions.
+    centers = (start + end) / 2
+    projected = tangents @ centers.T
+    offset = np.abs(projected - projected.diagonal()[:, None])
+    span = alignment * chords[None, :]
+    overlap = offset <= np.maximum(chords[:, None], span) / 2
+    rescue = (
+        overlap
+        & overlap.T
+        & different
+        & unmatched[:, None]
+        & unmatched[None, :]
+        & (ratio >= 0.75)
+        & (ratio <= 1.33)
+        & (alignment >= 0.70)
+        & (
+            ((distance <= 0.08) & (prob >= 0.08))
+            | ((distance <= 0.045) & (prob >= 0.02))
+        )
+    )
+    similarity = np.minimum(ratio, 1 / ratio)
+    score = prob * similarity * alignment * np.exp(-distance / 0.045)
+    rescued = _mutual_pairs(score, rescue)
+    if diagnostics is not None:
+        diagnostics["pruned_stitches"] = sum(
+            not valid[a, b] for a, b in _mutual_pairs(prob, neural)
+        )
+        diagnostics["rescued_stitches"] = len(rescued)
+    return [(a, b, reverse[a, b]) for a, b in pairs + rescued]
 
 
 def detokenize_to_spec(
@@ -367,6 +424,7 @@ def detokenize_to_spec(
     panel_names=None,
     *,
     repair_crossings=True,
+    diagnostics=None,
 ):
     """Decode raw (unnormalized) metres to an instantiated centimetre GarmentCode spec.
 
@@ -415,13 +473,37 @@ def detokenize_to_spec(
         }
     if not panels:
         raise ValueError("Decoded garment has no active panels")
-    stitches = []
-    for a, b in _matched_pairs(graph, ids, lengths):
-        stitch = [endpoints[a], endpoints[b]]
+    prob = graph[np.ix_(ids, ids)]
+    if diagnostics is not None:
+        diagnostics.update(
+            panel_count=len(panels), pruned_stitches=0, rescued_stitches=0
+        )
+    if graph.dtype == np.bool_:
         if (
-            flips is not None
-            and (float(flips[ids[a], ids[b]]) + float(flips[ids[b], ids[a]])) / 2 < 0.5
+            not np.array_equal(prob, prob.T)
+            or np.diag(prob).any()
+            or (prob.sum(axis=1) > 1).any()
+            or prob.sum() != np.count_nonzero(graph)
         ):
+            raise ValueError("Invalid ground-truth stitch graph")
+        seams = [
+            (
+                a,
+                b,
+                flips is None
+                or (float(flips[ids[a], ids[b]]) + float(flips[ids[b], ids[a]])) / 2
+                >= 0.5,
+            )
+            for a, b in np.argwhere(np.triu(prob, k=1))
+        ]
+    else:
+        seams = _predicted_seams(
+            prob, lengths, panels, np.asarray(ids) // n, diagnostics
+        )
+    stitches = []
+    for a, b, reverse in seams:
+        stitch = [endpoints[a], endpoints[b]]
+        if not reverse:
             stitch.append("right_wrong")
         stitches.append(stitch)
     spec = {

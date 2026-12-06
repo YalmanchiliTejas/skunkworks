@@ -1,0 +1,1 @@
+[{"seed": 42, "decode_error": "The sample contains no active panels"}, {"seed": 43, "decode_error": "The sample contains no active panels"}, {"seed": 44, "panels": 4, "stitches": 3, "topology_error": ["Panel has self-intersecting or degenerate edges"]}]

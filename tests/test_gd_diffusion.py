@@ -100,3 +100,22 @@ def test_clean_self_attention_can_read_currently_inactive_slots():
         _, original = model(x, ts, condition)
         _, perturbed = model(changed, ts, condition)
     assert not torch.allclose(original[:, 0], perturbed[:, 0])
+
+
+def test_mixed_guidance_and_seeds_match_individual_samples():
+    model = GarmentDiT(tiny_model().config).eval()
+    stats = {"mean": torch.zeros(5), "std": torch.ones(5)}
+    front = torch.randn(2, 2, 4)
+    scales, seeds = [2.0, 2.5], [42, 43]
+    batched = sample_tokens(model, stats, front, steps=2, cfg_scale=scales, seeds=seeds)
+    for i, (cfg, seed) in enumerate(zip(scales, seeds)):
+        single = sample_tokens(
+            model,
+            stats,
+            front[i : i + 1],
+            steps=2,
+            cfg_scale=cfg,
+            generator=torch.Generator().manual_seed(seed),
+        )
+        for actual, expected in zip(batched, single):
+            torch.testing.assert_close(actual[i], expected[0], atol=2e-5, rtol=2e-5)

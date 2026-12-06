@@ -142,8 +142,8 @@ def test_predicted_pairs_use_both_curve_lengths_and_mutual_neighbors():
         panel_names=encoded["panel_names"],
     )
     assert stitch_set(result) == {
-        ((("left", 0), ("right", 0)), ()),
-        ((("left", 3), ("right", 3)), ()),
+        ((("left", 0), ("right", 0)), ("right_wrong",)),
+        ((("left", 3), ("right", 3)), ("right_wrong",)),
     }
 
 
@@ -304,3 +304,68 @@ def test_x0_clamp_preserves_rare_native_curve_flags():
     restored = denormalize_tokens(normalized.clamp(-6, 6), effective)
     torch.testing.assert_close(restored, raw)
     assert shard_stats["std"][10].item() == pytest.approx(0.02)
+
+
+def test_real_collared_shirt_rescues_three_seams_and_preserves_open_boundaries():
+    raw = Path(os.environ["SCRATCH"]) / "garment_diffusion" / "raw_parquet"
+    source = next(
+        spec
+        for spec in _real_samples(raw)
+        if len(spec["pattern"]["panels"]) == 12
+        and set(spec["pattern"]["panels"])
+        == {
+            f"{side}_{part}"
+            for side in ("left", "right")
+            for part in (
+                "ftorso",
+                "btorso",
+                "sleeve_f",
+                "sleeve_b",
+                "collar_front",
+                "collar_back",
+            )
+        }
+    )
+    encoded = tokenize_spec(source, 12, 39)
+    names = encoded["panel_names"]
+    truth = encoded["stitches"]
+    pairs = truth.triu(1).nonzero().tolist()
+    # Three real center seams in range in the dataset's exploded rest pose.
+    removed = [
+        (i, j)
+        for i, j in pairs
+        if {names[i // 39], names[j // 39]}
+        in [
+            {"left_ftorso", "right_ftorso"},
+            {"left_collar_back", "right_collar_back"},
+            {"left_btorso", "right_btorso"},
+        ]
+    ]
+    assert len(removed) == 3
+    prob = truth.float()
+    for i, j in removed:
+        prob[i, j] = prob[j, i] = 0.04
+    # Challenge the rescue with plausible weak scores on both cut hems and cuffs.
+    open_edges = torch.where(
+        (encoded["edge_tokens"][..., -1].flatten() > 0) & ~truth.any(1)
+    )[0]
+    prob[open_edges[:, None], open_edges] = 0.12
+    diagnostics = {}
+    result = detokenize_to_spec(
+        encoded["edge_tokens"],
+        prob,
+        encoded["panel_mask"],
+        panel_names=names,
+        diagnostics=diagnostics,
+    )
+
+    def slot(endpoint):
+        return names.index(endpoint["panel"]) * 39 + endpoint["edge"]
+
+    sewn = {
+        tuple(sorted((slot(a), slot(b)))) for a, b, *_ in result["pattern"]["stitches"]
+    }
+    assert set(removed) <= sewn
+    assert diagnostics["rescued_stitches"] == 3
+    assert diagnostics["pruned_stitches"] > 0
+    assert not ({k for seam in sewn for k in seam} & set(open_edges.tolist()))

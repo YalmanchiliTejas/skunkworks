@@ -228,7 +228,24 @@ class GarmentPatternArtifact(Contract):
     garment_mask: Literal["garment_mask.png"] = "garment_mask.png"
 
 
+class DiffusionCandidate(Contract):
+    seed: int
+    conditioning: Literal["original", "contrast_lifted"]
+    cfg_scale: Annotated[float, Field(ge=0)]
+    panel_count: Annotated[int, Field(ge=0)]
+    pruned_stitches: Annotated[int, Field(ge=0)]
+    rescued_stitches: Annotated[int, Field(ge=0)]
+    front_iou: IoU | None = None
+    back_iou: IoU | None = None
+    combined_iou: IoU | None = None
+    error: str | None = None
+
+
 class ExtractionMetrics(Contract):
+    candidates: tuple[DiffusionCandidate, ...] = ()
+    selected_candidate: Annotated[int, Field(ge=0)] | None = None
+    pruned_stitches: Annotated[int, Field(ge=0)] = 0
+    rescued_stitches: Annotated[int, Field(ge=0)] = 0
     uv_outside_mask_rate: IoU | None = None
     size: Literal["XS", "S", "M", "L", "XL"] | None = "M"
     measurements_px: dict[str, float] = Field(default_factory=dict)

@@ -204,7 +204,8 @@ def repair_predicted_spec(spec, crossing=None):
 
 def validate_topology(spec):
     """Run the production Stage 3 triangulation and seam builder; raise on invalid geometry."""
-    mesh = triangulate_panels(to_stage3_spec(spec))
+    pattern = spec if isinstance(spec, PatternSpec) else to_stage3_spec(spec)
+    mesh = triangulate_panels(pattern)
     if (
         not len(mesh.faces)
         or not len(mesh.stitches)
